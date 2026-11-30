@@ -334,19 +334,25 @@ async fn main {
   if parallel < 1 || parallel > 128 {
     @env.exit(fail(json, "parallel streams must be between 1 and 128"))
   }
-  // iperf3 caps -t at MAX_TIME (86400); negative durations are rejected too.
-  if time < 1 {
-    @env.exit(fail(json, "test duration must be at least 1 second"))
-  }
-  if time > 86400 {
-    @env.exit(fail(json, "test duration too long (maximum = 86400 seconds)"))
-  }
   // Only one of -t/-n/-k may end the test (iperf3 IEENDCONDITIONS).
   match end_condition_error(time_set, bytes_set, blocks_set) {
     Some(msg) => @env.exit(fail(json, msg))
     None => ()
   }
-  // -i 0 would stall the periodic reporter (its next-report pointer never
+  // When -n or -k is the active end condition, do not also send the default
+  // -t 10 over PARAM_EXCHANGE (iperf3 rejects time + num/blockcount together).
+  if bytes_set || blocks_set {
+    time = 0
+  } else {
+    // iperf3 caps -t at MAX_TIME (86400); negative durations are rejected too.
+    if time < 1 {
+      @env.exit(fail(json, "test duration must be at least 1 second"))
+    }
+    if time > 86400 {
+      @env.exit(fail(json, "test duration too long (maximum = 86400 seconds)"))
+    }
+  }
+// -i 0 would stall the periodic reporter (its next-report pointer never
   // advances), and -l below the 12-byte UDP datagram header would write out
   // of bounds — both rejected up front instead.
   if interval <= 0.0 {
