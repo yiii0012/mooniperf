@@ -127,7 +127,7 @@ pub fn Params::to_json(self : Params) -> @json.Json {
     fields.push(("pacing_timer", jnum(self.pacing_timer.to_double())))
   }
   if self.get_server_output > 0 {
-    fields.push(("get_server_output", jnum(self.get_server_output.to_double())))
+    fields.push(("get_server_output", jbool(true)))
   }
   if self.udp_counters_64bit > 0 {
     fields.push(
@@ -201,8 +201,15 @@ pub fn Params::from_json(j : @json.Json) -> Params {
       d.pacing_timer = p
     }
   }
-  if j is { "get_server_output": Number(v, ..), .. } {
-    d.get_server_output = v.to_int()
+  if j is { "get_server_output": b, .. } {
+    match jbool_of(b) {
+      Some(v) => d.get_server_output = if v { 1 } else { 0 }
+      None =>
+        match b {
+          @json.Json::Number(v, ..) => d.get_server_output = v.to_int()
+          _ => ()
+        }
+    }
   }
   if j is { "udp_counters_64bit": Number(v, ..), .. } {
     d.udp_counters_64bit = v.to_int()
