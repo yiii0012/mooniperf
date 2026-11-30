@@ -371,7 +371,26 @@ test "params to_json sends get_server_output only when requested" {
   let p = @ctl.Params::default_params()
   assert_false(p.to_json().stringify().contains("get_server_output"))
   p.get_server_output = 1
-  assert_true(p.to_json().stringify().contains("\"get_server_output\":1"))
+  assert_true(p.to_json().stringify().contains("\"get_server_output\":true"))
+  // from_json accepts both boolean (iperf3) and numeric encodings.
+  match @ctl.decode_json_message_opt(@utf8.encode("{\"get_server_output\":true}")) {
+    Some(j) => assert_eq(@ctl.Params::from_json(j).get_server_output, 1)
+    None => assert_true(false)
+  }
+  match @ctl.decode_json_message_opt(@utf8.encode("{\"get_server_output\":1}")) {
+    Some(j) => assert_eq(@ctl.Params::from_json(j).get_server_output, 1)
+    None => assert_true(false)
+  }
+}
+
+///|
+test "params to_json omits time when time is 0 for -n/-k mode" {
+  let p = @ctl.Params::default_params()
+  p.time = 0
+  p.num = 33554432L
+  let s = p.to_json().stringify()
+  assert_false(s.contains("\"time\""))
+  assert_true(s.contains("\"num\":33554432"))
 }
 
 ///|
