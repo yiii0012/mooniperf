@@ -132,6 +132,12 @@ iperf Done.
 也可以 `moon build` 后直接运行
 `_build/native/debug/build/cmd/main/main.exe`（或 release 目录下的产物）。
 
+或直接运行仓库自带的一键可复现回环示例脚本（自动构建、启动服务端并依次执行 TCP/UDP/JSON 测试）：
+
+```bash
+bash examples/loopback_demo.sh
+```
+
 ## 选项
 
 ```
@@ -197,7 +203,7 @@ iperf Done.
 
 ```bash
 moon check   # 类型检查（0 警告）
-moon test    # 43 个单元测试（协议编解码、RFC 1889 抖动、边界与格式化）
+moon test    # 44 个单元测试（协议编解码、RFC 1889 抖动、边界与格式化）
 moon build   # 构建 CLI
 
 # 与真实 iperf3 的互操作矩阵（CI 的 interop 任务同款，需本机装有 iperf3）
