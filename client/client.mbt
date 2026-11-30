@@ -171,7 +171,10 @@ pub async fn run_client(cfg : ClientConfig) -> Int32 {
     println("[ ID] Interval           Transfer     Bitrate")
   }
   let t0 = @async.now()
-  let deadline = t0 + (cfg.omit + cfg.time).to_int64() * 1000L
+  // When -n or -k is active, cfg.time is 0 (no time cap), so keep a 24h
+  // safety deadline instead of expiring immediately at t0.
+  let effective_time = if cfg.time > 0 { cfg.time } else { 86400 }
+  let deadline = t0 + (cfg.omit + effective_time).to_int64() * 1000L
   let omit_end = t0 + cfg.omit.to_int64() * 1000L
   // Byte/block limits are totals across streams, split per stream like iperf3.
   let per_stream_bytes = split_limit(cfg.num_bytes, cfg.parallel)
