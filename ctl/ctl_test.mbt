@@ -45,6 +45,23 @@ test "u32/u64 big-endian helpers match htonl layout" {
 }
 
 ///|
+/// Regression for a denial-of-service vulnerability: a 4-byte big-endian
+/// length prefix with the high bit set (e.g. 0x80000000) decodes to a
+/// NEGATIVE Int32 via get_u32_be. Without the `n < 0` guard in
+/// read_json_msg/read_n, this negative value bypasses the `n > MAX` cap
+/// (negative < positive) and crashes FixedArray::make(negative). The wire
+/// layer now rejects negative lengths; this test documents why.
+test "get_u32_be: high-bit-set length prefix decodes to negative Int32" {
+  // 0x80000000 -> -2147483648 as a signed Int32.
+  let malicious = b"\x80\x00\x00\x00"
+  let n = @ctl.get_u32_be(malicious, 0)
+  assert_true(n < 0)
+  // 0x7FFFFFFF -> 2147483647 (max positive, would be caught by the cap).
+  let max_positive = b"\x7f\xff\xff\xff"
+  assert_eq(@ctl.get_u32_be(max_positive, 0), 2147483647)
+}
+
+///|
 test "JSON message framing: 4-byte big-endian length prefix" {
   let bytes = @ctl.encode_json_text("{\"a\":1}")
   // Body is 7 bytes; prefix 0x00000007.

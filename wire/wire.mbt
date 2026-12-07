@@ -26,14 +26,15 @@ pub async fn write_json_msg(sock : @socket.Tcp, json : @json.Json) -> Unit {
 
 ///|
 /// Read a length-prefixed JSON message. None = connection closed or
-/// truncated/oversized payload.
+/// truncated/oversized/malformed payload.
 pub async fn read_json_msg(sock : @socket.Tcp) -> @json.Json? {
   match read_n(sock, 4) {
     Some(sz) => {
       let n = @ctl.get_u32_be(sz, 0)
-      if n > @ctl.MAX_PARAMS_JSON_LEN * 8 {
-        // Sanity cap well above any legitimate message; iperf3 caps params
-        // at 8 KiB, results can be larger with many streams.
+      // Reject negative lengths (high bit set in the 4-byte big-endian
+      // prefix decodes to a negative Int32) and oversized payloads. A
+      // negative n would otherwise crash FixedArray::make in read_n.
+      if n < 0 || n > @ctl.MAX_PARAMS_JSON_LEN * 8 {
         None
       } else if n == 0 {
         Some(@ctl.jobj([]))
@@ -49,10 +50,18 @@ pub async fn read_json_msg(sock : @socket.Tcp) -> @json.Json? {
 }
 
 ///|
-/// Read exactly `n` bytes; None on EOF/truncation.
+/// Read exactly `n` bytes; None on EOF/truncation or invalid (negative) size.
 pub async fn read_n(sock : @socket.Tcp, n : Int32) -> Bytes? {
-  if n == 0 {
-    return Some(b"")
+  if n <= 0 {
+    // n == 0 → empty payload (caller treats as valid empty); n < 0 is a
+    // defense-in-depth guard against a malicious 4-byte length prefix whose
+    // high bit is set (get_u32_be returns a signed Int32, so 0x80000000
+    // decodes to -2147483648). Without this, FixedArray::make(negative)
+    // would panic, letting a remote peer crash the process.
+    if n == 0 {
+      return Some(b"")
+    }
+    return None
   }
   let buf : FixedArray[Byte] = FixedArray::make(n, b'\x00')
   let mut got = 0

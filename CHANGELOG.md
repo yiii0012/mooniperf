@@ -3,6 +3,32 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.6] - 2026-12-07
+
+### 修复（安全/健壮性）
+
+- **JSON 消息负长度崩溃漏洞（DoS）**：`wire/read_json_msg` 用 `get_u32_be`
+  解析 4 字节大端长度前缀，返回值为有符号 Int32。当高位为 1（如
+  0x80000000）时解码为负数，绕过 `n > MAX` 上限检查（负数 < 正数），
+  随后 `FixedArray::make(负数)` 导致进程崩溃。恶意对端只需发送一个
+  高位为 1 的长度前缀即可远程崩溃客户端或服务器。现增加 `n < 0` 拒绝
+  检查；`read_n` 同步增加负数防御。
+- **服务器不校验客户端 `parallel`（DoS）**：服务器从 PARAM_EXCHANGE JSON
+  取 `parallel` 后未限制上限，恶意客户端可发送 `parallel=1000000` 迫使
+  服务器尝试接受上百万个 TCP 数据连接，耗尽文件描述符与内存。新增
+  `validate_client_params` 将 `parallel` 限制在 [1, 128]（与 CLI 一致）。
+- **`omit + time` 整数溢出**：服务器不校验客户端传来的 `omit`/`time`，
+  `total_seconds = omit + time` 可溢出 Int32 产生错误的（过去的）
+  deadline，导致测试立即结束或无限挂起。现将两者各自限制在 [0, 86400]，
+  并增加溢出防御检查。
+
+### 测试
+
+- 单元测试 50 → 54：`get_u32_be` 高位返回负数（说明防护必要性）、
+  `validate_client_params` 拒绝极端 parallel/omit/time 及溢出组合。
+
+[0.1.6]: https://github.com/yiii0012/mooniperf/compare/0.1.5...0.1.6
+
 ## [0.1.5] - 2026-12-07
 
 ### 修复

@@ -57,6 +57,40 @@ fn stats_packets_after_omit(st : TestStats, id : Int32) -> Int64 {
 }
 
 ///|
+/// Validate parameters received from an untrusted client. Returns true when
+/// the parameters are unsafe and the test should be rejected with SERVER_ERROR.
+///
+/// Checks:
+/// - `parallel` in [1, 128]: an uncapped value lets a malicious client force
+///   the server to accept millions of TCP data connections (resource exhaustion).
+/// - `omit` in [0, 86400] and `time` in [0, 86400]: caps prevent
+///   `total_seconds = omit + time` from overflowing Int32 and producing a
+///   bogus (past) deadline that ends the test instantly, or a far-future
+///   deadline that hangs the server thread.
+fn validate_client_params(params : @ctl.Params) -> Bool {
+  let max_parallel : Int32 = 128
+  let max_seconds : Int32 = 86400
+  if params.parallel < 1 || params.parallel > max_parallel {
+    return true
+  }
+  if params.omit < 0 || params.omit > max_seconds {
+    return true
+  }
+  // time == 0 is valid for -n/-k mode (no time cap); only reject negatives
+  // and absurdly large values.
+  if params.time < 0 || params.time > max_seconds {
+    return true
+  }
+  // Defense-in-depth: even with individual caps, ensure the sum fits Int32.
+  if params.omit > 0 && params.time > 0 {
+    if params.omit > 2147483647 - params.time {
+      return true
+    }
+  }
+  false
+}
+
+///|
 fn TestStats::all_done(self : TestStats, nstreams : Int32) -> Bool {
   self.done.length() >= nstreams
 }
@@ -135,6 +169,18 @@ async fn handle_test(
     }
   }
   let params = @ctl.Params::from_json(params_json)
+  // Validate untrusted client parameters: a malicious or buggy peer could
+  // send extreme values that exhaust server resources (huge parallel),
+  // overflow Int32 in total_seconds (omit + time), or run the test for an
+  // unreasonable duration. Reject with SERVER_ERROR like iperf3 does for
+  // bad parameters (i_errno=IERECVPARAMS=114).
+  let param_err = validate_client_params(params)
+  if param_err {
+    @wire.write_state(conn, @ctl.SERVER_ERROR)
+    conn.write(@ctl.encode_server_error_body(114, 0))
+    conn.close()
+    return
+  }
   let blksize = params.blocksize()
   // v0.1 measures UDP with a single stream (one handshake, one receiver);
   // a parallel UDP test would hang waiting for extra handshakes that never

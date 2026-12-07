@@ -35,3 +35,58 @@ test "stats_*_after_omit: empty TestStats (no data) yields zero" {
   assert_eq(stats_bytes_after_omit(st, 1), 0L)
   assert_eq(stats_packets_after_omit(st, 1), 0L)
 }
+
+///|
+/// Regression for server-side parameter validation: the server receives
+/// PARAM_EXCHANGE from an untrusted client and must reject extreme values
+/// that could exhaust resources (huge parallel) or overflow Int32 in
+/// total_seconds (omit + time). validate_client_params returns true when
+/// the params are unsafe.
+test "validate_client_params: rejects extreme parallel" {
+  let p = @ctl.Params::default_params()
+  // Default (parallel=1, omit=0, time=10) is safe.
+  assert_false(validate_client_params(p))
+  // parallel=0 is invalid.
+  p.parallel = 0
+  assert_true(validate_client_params(p))
+  // parallel=129 exceeds the cap of 128.
+  p.parallel = 129
+  assert_true(validate_client_params(p))
+  // parallel=128 is the allowed maximum.
+  p.parallel = 128
+  assert_false(validate_client_params(p))
+}
+
+///|
+test "validate_client_params: rejects negative/extreme omit and time" {
+  let p = @ctl.Params::default_params()
+  // Negative omit.
+  p.omit = -1
+  assert_true(validate_client_params(p))
+  // Omit beyond 86400.
+  p.omit = 86401
+  assert_true(validate_client_params(p))
+  // Valid omit at the boundary.
+  p.omit = 86400
+  p.time = 0 // -n/-k mode; time=0 is valid
+  assert_false(validate_client_params(p))
+  // Negative time.
+  p.omit = 0
+  p.time = -1
+  assert_true(validate_client_params(p))
+  // Time beyond 86400.
+  p.time = 86401
+  assert_true(validate_client_params(p))
+}
+
+///|
+test "validate_client_params: rejects omit+time overflow" {
+  let p = @ctl.Params::default_params()
+  // Each within individual caps but sum overflows Int32 — the individual
+  // caps (86400) already prevent this, but the defense-in-depth check
+  // catches any future cap relaxation. Use values near Int32 max to
+  // simulate an uncapped malicious payload.
+  p.omit = 2000000000
+  p.time = 2000000000
+  assert_true(validate_client_params(p))
+}

@@ -13,7 +13,7 @@
 
 ///|
 /// Version string announced in parameters and reports.
-pub const VERSION : String = "mooniperf 0.1.5"
+pub const VERSION : String = "mooniperf 0.1.6"
 
 ///|
 pub(all) struct ClientConfig {
