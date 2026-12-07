@@ -3,6 +3,27 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.8] - 2026-12-07
+
+### 新增
+
+- **`-R` 反向模式启用**：协议状态机（TCP + UDP）已在 v0.1 实现并通过
+  mooniperf↔mooniperf 自测，现从 CLI 层正式启用。服务器收到
+  `PARAM_EXCHANGE.reverse` 后由 `spawn_tcp_sender`/`spawn_udp_sender`
+  主动发送，客户端以 `spawn_*_receiver` 接收。与真实 iperf3 的 `-R`
+  互操作在 Windows 事件循环下仍有已知边界问题（见 docs/roadmap.md）。
+
+### 重构
+
+- **消除 `make_payload`/`stamp_datagram` 代码重复**：这两个函数此前在
+  `client/client.mbt` 和 `server/server.mbt` 中各有一份完全相同的定义。
+  现提取到 `ctl/payload.mbt` 作为 `pub fn`，client 和 server 统一通过
+  `@ctl.make_payload`/`@ctl.stamp_datagram` 调用，减少维护负担。
+
+### 测试
+
+- 58 项测试全部通过（无新增；现有测试同步更新调用路径）。
+
 ## [0.1.7] - 2026-12-07
 
 ### 修复（测量准确性/健壮性）

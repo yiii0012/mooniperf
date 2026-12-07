@@ -1,6 +1,6 @@
 name = "yiii0012/mooniperf"
 
-version = "0.1.7"
+version = "0.1.8"
 
 import {
   "moonbitlang/async@0.22.10",

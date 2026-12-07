@@ -52,12 +52,12 @@ test "send_bitrate: -1 falls back to iperf3 defaults, 0 is unlimited" {
 test "stamp_datagram patches the 12-byte iperf3 UDP header in place" {
   let buf : FixedArray[Byte] = FixedArray::make(16, b'\x00')
   // 1700000000 s + 500 ms; sequence 7.
-  stamp_datagram(buf, 1700000000500L, 7L)
+  @ctl.stamp_datagram(buf, 1700000000500L, 7L)
   assert_eq(@ctl.get_u32_be(@wire.bytes_of(buf, 12), 0), 1700000000)
   assert_eq(@ctl.get_u32_be(@wire.bytes_of(buf, 12), 4), 500000)
   assert_eq(@ctl.get_u32_be(@wire.bytes_of(buf, 12), 8), 7)
   // Milliseconds beyond the second roll over correctly.
-  stamp_datagram(buf, 1700000000999L, 1L)
+  @ctl.stamp_datagram(buf, 1700000000999L, 1L)
   assert_eq(@ctl.get_u32_be(@wire.bytes_of(buf, 12), 0), 1700000000)
   assert_eq(@ctl.get_u32_be(@wire.bytes_of(buf, 12), 4), 999000)
 }

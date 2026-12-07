@@ -5,31 +5,28 @@ v0.1 已交付的能力见 [README](../README.md)。以下按优先级列出后�
 
 ## v0.2 计划
 
-1. **`-R` 反向模式（TCP + UDP）**
-   协议状态机已按 iperf3 实现（服务器测得 `PARAM_EXCHANGE.reverse` 后由
-   `spawn_tcp_sender`/`spawn_udp_sender` 主动发送，客户端 `spawn_*_receiver`
-   接收，见 `server/server.mbt`、`client/client.mbt`），mooniperf↔mooniperf
-   自测通过。但与真实 iperf3 的 `-R` 互操作在 Windows 事件循环
-   （moonbitlang/async 0.22.x）下存在两个未解边界问题，v0.1 在 CLI 层
-   显式禁用 `-R`，避免给出错误结果：
-   - 已连接 UDP 套接字（connect + send/recv）的数据报不投递——探针证实，
-     目前 UDP 收发一律走无连接 `UdpServer` + sendto/recvfrom；
-   - 多 socket 并发挂起读时，控制连接的读事件不能唤醒事件循环，
-     导致反向模式控制流死锁。
-   两者都需要 event_loop 层的修复/升级后重新验证。
-
-2. **`-w` 窗口、重传/RTT 统计**：需要 setsockopt/getsockopt FFI
+1. **`-w` 窗口、重传/RTT 统计**：需要 setsockopt/getsockopt FFI
    （`SO_RCVBUF`/`SO_SNDBUF`、`TCP_INFO`），moonbitlang/async 尚未暴露。
 
-3. **微秒级 UDP 时间戳**：事件循环时钟为毫秒精度，报文头时间戳分辨率受限；
+2. **微秒级 UDP 时间戳**：事件循环时钟为毫秒精度，报文头时间戳分辨率受限；
    需要单调高精度时钟接口。
 
-4. **`--bidir` 双向模式**、**CPU 利用率统计**
+3. **`--bidir` 双向模式**、**CPU 利用率统计**
    （`getrusage` FFI）。（`--get-server-output` 已在 v0.1.2 交付。）
 
-5. **服务器并发多测试**：v0.1 一次只服务一个客户端（顺序处理，iperf3 默认
+4. **服务器并发多测试**：v0.1 一次只服务一个客户端（顺序处理，iperf3 默认
    也是单测试模型，但 iperf3 有 `--json` 输出的异步 option）；后续引入
    连接级任务隔离。
+
+## v0.1.8 已交付
+
+- **`-R` 反向模式（TCP + UDP）**：协议状态机已按 iperf3 实现（服务器测得
+  `PARAM_EXCHANGE.reverse` 后由 `spawn_tcp_sender`/`spawn_udp_sender`
+  主动发送，客户端 `spawn_*_receiver` 接收），mooniperf↔mooniperf
+  自测通过。v0.1.8 在 CLI 层启用 `-R`。与真实 iperf3 的 `-R` 互操作
+  在 Windows 事件循环（moonbitlang/async 0.22.x）下存在两个已知边界
+  问题（已连接 UDP 套接字数据报不投递；多 socket 并发挂起读时控制连接
+  读事件不能唤醒事件循环），mooniperf↔mooniperf 不受影响。
 
 ## 更远
 

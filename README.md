@@ -195,11 +195,12 @@ bash examples/loopback_demo.sh
   与真实 iperf3 双向验证。
 - 时钟来自事件循环（毫秒精度），UDP 报文头的时间戳分辨率受此限制。
 
-## 已知限制（v0.1.7）
+## 已知限制（v0.1.8）
 
-- `-R`（反向模式）：协议状态机已实现且自互通通过，但 Windows 事件循环下
-  已连接 UDP / 长写场景存在边界问题，暂时在 CLI 层禁用（路线图第一项，
-  见 [docs/roadmap.md](docs/roadmap.md)）。
+- `-R`（反向模式）：mooniperf↔mooniperf 已启用并通过自测。与真实 iperf3
+  的 `-R` 互操作在 Windows 事件循环下存在边界问题（已连接 UDP 数据报不
+  投递、多 socket 并发读时控制连接死锁），详见
+  [docs/roadmap.md](docs/roadmap.md)。
 - **UDP 单流**：`-u` 与 `-P>1` 组合时客户端会忽略 `-P`（打印提示）。
   第三方 iperf3 客户端的 `-u -P>1`：多余流的握手会被应答、数据并入单流
   统计，但结果只回报一条流。多流 UDP 列入路线图。
@@ -211,7 +212,7 @@ bash examples/loopback_demo.sh
 
 ```bash
 moon check   # 类型检查（0 警告）
-moon test    # 44 个单元测试（协议编解码、RFC 1889 抖动、边界与格式化）
+moon test    # 58 个单元测试（协议编解码、RFC 1889 抖动、边界与格式化）
 moon build   # 构建 CLI
 
 # 与真实 iperf3 的互操作矩阵（CI 的 interop 任务同款，需本机装有 iperf3）

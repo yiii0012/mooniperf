@@ -13,7 +13,7 @@
 
 ///|
 /// Version string announced in parameters and reports.
-pub const VERSION : String = "mooniperf 0.1.7"
+pub const VERSION : String = "mooniperf 0.1.8"
 
 ///|
 pub(all) struct ClientConfig {
@@ -607,7 +607,7 @@ fn spawn_tcp_sender(
 ) -> Unit {
   g.spawn_bg(
     () => {
-      let pattern = make_payload(blksize)
+      let pattern = @ctl.make_payload(blksize)
       let mut sent : Int64 = 0L
       let mut blocks : Int64 = 0L
       let mut last = @async.now()
@@ -735,7 +735,7 @@ fn spawn_udp_sender(
           // failed sendto does not inflate the reported throughput or create
           // a sequence-number gap that the receiver would count as a loss.
           let next_pcount = pcount + 1L
-          stamp_datagram(buf, @async.now(), next_pcount)
+          @ctl.stamp_datagram(buf, @async.now(), next_pcount)
           let ok = try {
             ds.sendto(Bytes::from_array(buf), dst)
             true
@@ -760,21 +760,6 @@ fn spawn_udp_sender(
     },
     no_wait=true,
   )
-  ()
-}
-
-///|
-/// Patch the 12-byte datagram header into a send buffer (32-bit counters).
-fn stamp_datagram(
-  buf : FixedArray[Byte],
-  now_ms : Int64,
-  pcount : Int64,
-) -> Unit {
-  let sec = (now_ms / 1000L).to_int()
-  let usec = (now_ms % 1000L * 1000L).to_int()
-  @ctl.put_u32_be(buf, 0, sec)
-  @ctl.put_u32_be(buf, 4, usec)
-  @ctl.put_u32_be(buf, 8, pcount.to_int())
   ()
 }
 
@@ -1021,12 +1006,6 @@ fn empty_stream() -> @ctl.StreamResult {
     start_time: 0.0,
     end_time: 0.0,
   }
-}
-
-///|
-/// The iperf3 payload: a block filled with 'x' (0x78).
-fn make_payload(blksize : Int32) -> Bytes {
-  Bytes::from_array(FixedArray::make(blksize, b'x'))
 }
 
 ///|
