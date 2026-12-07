@@ -22,6 +22,12 @@ priv struct TestStats {
   errors : Map[Int32, Int64]
   omitted : Map[Int32, Int64]
   done : Map[Int32, Bool]
+  /// Cumulative byte counter at the end of the -O warm-up window, per stream.
+  /// Subtracted from the final total so the summary reports only the measured
+  /// window (iperf3 `iperf_reset_stats` semantics). Zero when -O is 0.
+  omit_base_bytes : Map[Int32, Int64]
+  /// Cumulative packet counter at the end of the -O warm-up window, per stream.
+  omit_base_packets : Map[Int32, Int64]
 }
 
 ///|
@@ -33,7 +39,21 @@ fn TestStats::new() -> TestStats {
     errors: Map([]),
     omitted: Map([]),
     done: Map([]),
+    omit_base_bytes: Map([]),
+    omit_base_packets: Map([]),
   }
+}
+
+///|
+/// Post-omit bytes for a stream: final cumulative minus the warm-up baseline.
+fn stats_bytes_after_omit(st : TestStats, id : Int32) -> Int64 {
+  mget64(st.bytes, id, 0L) - mget64(st.omit_base_bytes, id, 0L)
+}
+
+///|
+/// Post-omit packets for a stream: final cumulative minus the warm-up baseline.
+fn stats_packets_after_omit(st : TestStats, id : Int32) -> Int64 {
+  mget64(st.packets, id, 0L) - mget64(st.omit_base_packets, id, 0L)
 }
 
 ///|
@@ -52,6 +72,10 @@ priv enum SMsg {
   Prog(Int32, Int64)
   /// UDP progress: (id, bytes, packets_received, jitter_ms, errors, omitted).
   UdpProg(Int32, Int64, Int64, Double, Int64, Int64)
+  /// Cumulative (bytes, packets) snapshot at the end of the -O warm-up window.
+  /// Sent once per stream when the omit period ends; captured as the baseline
+  /// subtracted from the final totals in the summary.
+  OmitBase(Int32, Int64, Int64)
   /// The stream task finished (EOF or deadline).
   Done(Int32)
 }
@@ -194,6 +218,9 @@ async fn handle_test(
     @wire.write_state(conn, @ctl.TEST_RUNNING)
     let t0 = @async.now()
     let deadline = t0 + params.total_seconds().to_int64() * 1000L
+    // End of the -O warm-up window (t0 when omit is 0); data tasks snapshot
+    // their cumulative counters here so the summary excludes the ramp phase.
+    let omit_end = t0 + params.omit.to_int64() * 1000L
     if params.udp {
       match udp_peer {
         Some(peer2) =>
@@ -207,6 +234,7 @@ async fn handle_test(
               params.bitrate(),
               deadline,
               blksize,
+              omit_end,
             )
           } else {
             spawn_udp_receiver(
@@ -216,6 +244,7 @@ async fn handle_test(
               1,
               blksize,
               params.udp_counters_64bit == 1,
+              omit_end,
             )
           }
         None => ()
@@ -232,13 +261,14 @@ async fn handle_test(
           @ctl.stream_id(i + 1),
           deadline,
           blksize,
+          omit_end,
         )
         i += 1
       }
     } else {
       let mut i = 0
       while i < streams.length() {
-        spawn_tcp_receiver(g, q, streams[i], @ctl.stream_id(i + 1), blksize)
+        spawn_tcp_receiver(g, q, streams[i], @ctl.stream_id(i + 1), blksize, omit_end)
         i += 1
       }
     }
@@ -321,6 +351,10 @@ fn drain(q : @aqueue.Queue[SMsg], st : TestStats) -> Unit {
         st.omitted[id] = o
         st.done[id] = false
       }
+      Some(SMsg::OmitBase(id, b, p)) => {
+        st.omit_base_bytes[id] = b
+        st.omit_base_packets[id] = p
+      }
       Some(SMsg::Done(id)) => st.done[id] = true
       Some(_) => ()
       None => break
@@ -336,18 +370,26 @@ fn spawn_tcp_receiver(
   c : @socket.Tcp,
   id : Int32,
   blksize : Int32,
+  omit_end : Int64,
 ) -> Unit {
   g.spawn_bg(
     () => {
       let buf : FixedArray[Byte] = FixedArray::make(blksize, b'\x00')
       let mut total : Int64 = 0L
       let mut last = @async.now()
+      // Snapshot the cumulative counter once when the -O warm-up window
+      // ends, so the summary can subtract it (TCP has no packet counter).
+      let mut omit_reported = omit_end <= 0L
       while true {
         let n = c.read(buf, max_len=blksize)
         if n <= 0 {
           break
         }
         total += n.to_int64()
+        if !omit_reported && @async.now() >= omit_end {
+          q.put(SMsg::OmitBase(id, total, 0L))
+          omit_reported = true
+        }
         let now = @async.now()
         if now - last > 50L {
           q.put(SMsg::Prog(id, total))
@@ -370,15 +412,21 @@ fn spawn_tcp_sender(
   id : Int32,
   deadline : Int64,
   blksize : Int32,
+  omit_end : Int64,
 ) -> Unit {
   g.spawn_bg(
     () => {
       let pattern = make_payload(blksize)
       let mut sent : Int64 = 0L
       let mut last = @async.now()
+      let mut omit_reported = omit_end <= 0L
       while @async.now() < deadline {
         c.write(pattern)
         sent += blksize.to_int64()
+        if !omit_reported && @async.now() >= omit_end {
+          q.put(SMsg::OmitBase(id, sent, 0L))
+          omit_reported = true
+        }
         let now = @async.now()
         if now - last > 50L {
           q.put(SMsg::Prog(id, sent))
@@ -401,6 +449,7 @@ fn spawn_udp_receiver(
   id : Int32,
   blksize : Int32,
   counters64 : Bool,
+  omit_end : Int64,
 ) -> Unit {
   g.spawn_bg(
     () => {
@@ -412,6 +461,7 @@ fn spawn_udp_receiver(
         @ctl.DATAGRAM_HEADER_SIZE
       }
       let mut last = @async.now()
+      let mut omit_reported = omit_end <= 0L
       while true {
         let (n, from) = udp.recvfrom(buf, max_len=blksize)
         if n <= 0 {
@@ -436,10 +486,18 @@ fn spawn_udp_receiver(
               // cancel out (same differential jitter math as iperf3).
               let sent_ms = sec.to_int64() * 1000L + (usec / 1000).to_int64()
               let transit = (@async.now() - sent_ms).to_double() / 1000.0
+              // Route loss buckets into the omitted pool during warm-up so
+              // the post-omit jitter/loss stats exclude the ramp phase.
+              rcv.set_omitting(@async.now() < omit_end)
               rcv.on_datagram(pcount, transit, n)
             }
             None => ()
           }
+        }
+        // Snapshot cumulative bytes/packets once when the warm-up window ends.
+        if !omit_reported && @async.now() >= omit_end {
+          q.put(SMsg::OmitBase(id, rcv.bytes_received, rcv.datagrams_received))
+          omit_reported = true
         }
         let now = @async.now()
         if now - last > 50L {
@@ -485,6 +543,7 @@ fn spawn_udp_sender(
   bitrate : Int64,
   deadline : Int64,
   blksize : Int32,
+  omit_end : Int64,
 ) -> Unit {
   g.spawn_bg(
     () => {
@@ -493,6 +552,7 @@ fn spawn_udp_sender(
       let mut sent : Int64 = 0L
       let mut pcount : Int64 = 0L
       let mut last = @async.now()
+      let mut omit_reported = omit_end <= 0L
       while @async.now() < deadline {
         // Time-driven pacing towards the negotiated bitrate.
         let elapsed = @async.now() - t0 + 1L
@@ -510,6 +570,11 @@ fn spawn_udp_sender(
             break
           }
           sent += blksize.to_int64()
+        }
+        // Snapshot cumulative bytes/packets once when the warm-up window ends.
+        if !omit_reported && @async.now() >= omit_end {
+          q.put(SMsg::OmitBase(id, sent, pcount))
+          omit_reported = true
         }
         @async.sleep(1)
         let now = @async.now()
@@ -552,7 +617,9 @@ fn build_results(
       @ctl.stream_id(ordinal)
     }
     pos += 1
-    let bytes = mget64(st.bytes, id, 0L)
+    // Post-omit bytes/packets: cumulative total minus the warm-up baseline,
+    // so the client renders the receiver summary over the measured window only.
+    let bytes = stats_bytes_after_omit(st, id)
     if params.udp {
       streams.push({
         id: out_id,
@@ -561,7 +628,7 @@ fn build_results(
         jitter: mgetd(st.jitter, id, 0.0),
         errors: mget64(st.errors, id, -1L),
         omitted_errors: mget64(st.omitted, id, 0L),
-        packets: mget64(st.packets, id, -1L),
+        packets: stats_packets_after_omit(st, id),
         omitted_packets: 0L,
         start_time: params.omit.to_double(),
         end_time: end_s,
@@ -620,7 +687,9 @@ fn build_summary_text(
   )
   out.write_string("[ ID] Interval           Transfer     Bitrate\n")
   for id in st.bytes.keys() {
-    let bytes = mget64(st.bytes, id, 0L)
+    // Post-omit bytes: cumulative total minus the warm-up baseline, so the
+    // reported bitrate reflects only the measured (post-ramp) window.
+    let bytes = stats_bytes_after_omit(st, id)
     let bps = @stats.bits_per_second(bytes, end_s - params.omit.to_double())
     let sb = StringBuilder()
     sb.write_string(@report.interval_prefix(id, params.omit.to_double(), end_s))
@@ -628,7 +697,7 @@ fn build_summary_text(
     sb.write_string(@report.fmt_bps(bps))
     if params.udp {
       sb.write_string("  \{@report.fixed(mgetd(st.jitter, id, 0.0), 3)} ms")
-      let pk = mget64(st.packets, id, 0L)
+      let pk = stats_packets_after_omit(st, id)
       let e = mget64(st.errors, id, 0L)
       sb.write_string("  \{e}/\{pk}")
     }

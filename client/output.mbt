@@ -8,6 +8,7 @@ fn print_final(
   server : @ctl.Results,
   t0 : Int64,
   end_t : Int64,
+  omit_base : OmitBase,
 ) -> Unit {
   let elapsed = (end_t - t0).to_double() / 1000.0
   let window = elapsed - cfg.omit.to_double()
@@ -17,8 +18,9 @@ fn print_final(
       "[ ID] Interval           Transfer     Bitrate         Jitter    Lost/Total  Lost%",
     )
     for id in st.bytes.keys() {
-      let bytes = mget64(st.bytes, id, 0L)
-      let pkts = mget64(st.packets, id, 0L)
+      // Post-omit bytes: cumulative total minus the warm-up baseline.
+      let bytes = mget64(st.bytes, id, 0L) - omit_base.bytes_of(id)
+      let pkts = mget64(st.packets, id, 0L) - omit_base.packets_of(id)
       let bps = @stats.bits_per_second(bytes, window)
       let sb = StringBuilder()
       sb.write_string(
@@ -38,8 +40,8 @@ fn print_final(
       sb.write_string(@report.pad_right(@report.fmt_bytes(s.bytes), 13))
       sb.write_string(@report.fmt_bps(bps))
       sb.write_string("  \{@report.fixed(s.jitter, 3)} ms")
-      // iperf3 derives the final loss from sent - received.
-      let sent_pkts = total_packets(st)
+      // iperf3 derives the final loss from sent - received (both post-omit).
+      let sent_pkts = total_packets(st) - total_omit_packets(omit_base)
       let recv_pkts = s.packets
       let lost = if sent_pkts - recv_pkts < 0L {
         0L
@@ -58,7 +60,8 @@ fn print_final(
   } else {
     println("[ ID] Interval           Transfer     Bitrate         Retr")
     for id in st.bytes.keys() {
-      let bytes = mget64(st.bytes, id, 0L)
+      // Post-omit bytes: cumulative total minus the warm-up baseline.
+      let bytes = mget64(st.bytes, id, 0L) - omit_base.bytes_of(id)
       let bps = @stats.bits_per_second(bytes, window)
       let sb = StringBuilder()
       sb.write_string(
@@ -199,6 +202,7 @@ fn build_json_report(
   server : @ctl.Results,
   t0 : Int64,
   end_t : Int64,
+  omit_base : OmitBase,
 ) -> @json.Json {
   let elapsed = (end_t - t0).to_double() / 1000.0
   let recs = intervals
@@ -209,15 +213,16 @@ fn build_json_report(
   // remote side from the EXCHANGE_RESULTS payload.
   let end_streams : Array[@json.Json] = []
   for id in st.bytes.keys() {
+    // Post-omit bytes/packets for the client-side stream entry.
     end_streams.push(
       stream_entry(
         id,
         cfg.omit.to_double(),
         elapsed,
-        mget64(st.bytes, id, 0L),
+        mget64(st.bytes, id, 0L) - omit_base.bytes_of(id),
         !cfg.reverse,
         cfg.udp,
-        mget64(st.packets, id, 0L),
+        mget64(st.packets, id, 0L) - omit_base.packets_of(id),
         mgetd(st.jitter, id, 0.0),
         0L,
         -1L,
@@ -246,14 +251,14 @@ fn build_json_report(
     recv_packets += s.packets
     recv_jitter = s.jitter
   }
-  // iperf3-style final loss: sent - received.
-  let sent_packets = total_packets(st)
+  // iperf3-style final loss: sent - received (both post-omit).
+  let sent_packets = total_packets(st) - total_omit_packets(omit_base)
   let lost = if sent_packets - recv_packets < 0L {
     0L
   } else {
     sent_packets - recv_packets
   }
-  let sent_bytes = total_bytes(st)
+  let sent_bytes = total_bytes(st) - total_omit_bytes(omit_base)
   let cpu = obj([
     pair("host_total", jnum(0.0)),
     pair("host_user", jnum(0.0)),

@@ -3,6 +3,30 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.5] - 2026-12-07
+
+### 修复
+
+- **`-O`（omit 预热）阶段不再计入最终吞吐结果**：此前汇总吞吐（sender /
+  receiver 行、`-J` 的 `sum_sent`/`sum_received`/`end.streams`、服务器
+  `server_output_text`）使用的是**包含预热阶段的累计字节**除以**剔除预热
+  后的测量时长**，分子多算、分母少算，导致使用 `-O` 时报告吞吐系统性偏高。
+  现在在预热结束时刻为每条流快照累计字节/包计数（omit baseline），汇总时
+  以 `最终值 - baseline` 得到真实测量窗口内的数据，与 iperf3 的
+  `iperf_reset_stats` 语义一致。客户端 `reporter_loop` 在轮询时捕获基线，
+  服务端四个数据任务（TCP 收/发、UDP 收/发）在跨越 `omit_end` 时上报
+  `OmitBase` 消息；`-O 0`（无预热）时基线为零，减法为空操作，不影响
+  无 omit 的测试结果。UDP 丢包统计同步改为仅统计测量窗口内的发送/接收包。
+
+### 测试
+
+- 单元测试 44 → 50：新增客户端 `OmitBase` 基线快照与
+  `total_omit_bytes`/`total_omit_packets` 求和测试、服务端
+  `stats_bytes_after_omit`/`stats_packets_after_omit` 减法测试（含
+  omit=0 空基线退化为全量的边界）。
+
+[0.1.5]: https://github.com/yiii0012/mooniperf/compare/0.1.4...0.1.5
+
 ## [0.1.4] - 2026-11-28
 
 ### 新增

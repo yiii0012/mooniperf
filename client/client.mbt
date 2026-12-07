@@ -13,7 +13,7 @@
 
 ///|
 /// Version string announced in parameters and reports.
-pub const VERSION : String = "mooniperf 0.1.4"
+pub const VERSION : String = "mooniperf 0.1.5"
 
 ///|
 pub(all) struct ClientConfig {
@@ -94,9 +94,34 @@ priv enum CMsg {
 }
 
 ///|
+/// Cumulative byte/packet counters captured at the end of the -O warm-up
+/// window. Post-omit totals = final - base. All-zero when -O is 0, so the
+/// subtraction is a no-op for tests without a warm-up phase (matches iperf3's
+/// `iperf_reset_stats` semantics: the summary reports only the measured window).
+priv struct OmitBase {
+  bytes : Map[Int32, Int64]
+  packets : Map[Int32, Int64]
+}
+
+///|
+fn OmitBase::new() -> OmitBase {
+  { bytes: Map([]), packets: Map([]), }
+}
+
+///|
+fn OmitBase::bytes_of(self : OmitBase, id : Int32) -> Int64 {
+  mget64(self.bytes, id, 0L)
+}
+
+///|
+fn OmitBase::packets_of(self : OmitBase, id : Int32) -> Int64 {
+  mget64(self.packets, id, 0L)
+}
+
+///|
 /// reporter task -> control task.
 priv enum RMsg {
-  Final(CStats)
+  Final(CStats, OmitBase)
   Intervals(Array[IRecord])
 }
 
@@ -231,13 +256,20 @@ pub async fn run_client(cfg : ClientConfig) -> Int32 {
     // --- control task waits for the reporter's final report ---
     let mut intervals : Array[IRecord] = []
     let mut final_seen = false
+    let omit_base = OmitBase::new()
     while !final_seen && @async.now() < deadline + 5000L {
       @async.sleep(50)
       while true {
         let r = rq.try_get() catch { _ => None }
         match r {
-          Some(RMsg::Final(s)) => {
+          Some(RMsg::Final(s, ob)) => {
             copy_stats(s, st)
+            for id in ob.bytes.keys() {
+              omit_base.bytes[id] = mget64(ob.bytes, id, 0L)
+            }
+            for id in ob.packets.keys() {
+              omit_base.packets[id] = mget64(ob.packets, id, 0L)
+            }
             final_seen = true
           }
           Some(RMsg::Intervals(recs)) => intervals = recs
@@ -255,7 +287,7 @@ pub async fn run_client(cfg : ClientConfig) -> Int32 {
     let code2 = if !expect_state(conn, @ctl.EXCHANGE_RESULTS, cfg.json) {
       1
     } else {
-      @wire.write_json_msg(conn, client_results(cfg, st, t0).to_json())
+      @wire.write_json_msg(conn, client_results(cfg, st, t0, omit_base).to_json())
       let server_results = match @wire.read_json_msg(conn) {
         Some(j) => @ctl.Results::from_json(j)
         None => {
@@ -270,10 +302,10 @@ pub async fn run_client(cfg : ClientConfig) -> Int32 {
         let end_t = @async.now()
         if cfg.json {
           println(
-            build_json_report(cfg, st, intervals, server_results, t0, end_t).stringify(),
+            build_json_report(cfg, st, intervals, server_results, t0, end_t, omit_base).stringify(),
           )
         } else {
-          print_final(cfg, st, server_results, t0, end_t)
+          print_final(cfg, st, server_results, t0, end_t, omit_base)
           // --get-server-output: surface the server's own summary after
           // ours, like iperf3 does (in -J mode it rides inside the report).
           if cfg.get_server_output && server_results.server_output_text != "" {
@@ -515,10 +547,30 @@ fn total_bytes(st : CStats) -> Int64 {
 }
 
 ///|
+/// Sum of the warm-up byte baselines across all streams.
+fn total_omit_bytes(omit_base : OmitBase) -> Int64 {
+  let mut t : Int64 = 0L
+  for id in omit_base.bytes.keys() {
+    t += mget64(omit_base.bytes, id, 0L)
+  }
+  t
+}
+
+///|
 fn total_packets(st : CStats) -> Int64 {
   let mut t : Int64 = 0L
   for id in st.packets.keys() {
     t += mget64(st.packets, id, 0L)
+  }
+  t
+}
+
+///|
+/// Sum of the warm-up packet baselines across all streams.
+fn total_omit_packets(omit_base : OmitBase) -> Int64 {
+  let mut t : Int64 = 0L
+  for id in omit_base.packets.keys() {
+    t += mget64(omit_base.packets, id, 0L)
   }
   t
 }
@@ -797,6 +849,11 @@ async fn reporter_loop(
   let st = CStats::new()
   let snaps : Map[Int32, LastSnap] = Map([])
   let records : Array[IRecord] = []
+  // Snapshot of the cumulative counters at the end of the -O warm-up window.
+  // Subtracted from the final totals so the summary reports only the measured
+  // window (iperf3 `iperf_reset_stats` semantics). Stays all-zero when -O is 0.
+  let omit_base = OmitBase::new()
+  let mut omit_captured = cfg.omit <= 0
   // The CLI rejects -i <= 0; clamp here as defense in depth so the
   // next-report pointer can never get stuck (interval 0 would loop forever).
   let interval_ms = (cfg.interval * 1000.0).to_int64()
@@ -805,6 +862,18 @@ async fn reporter_loop(
   while @async.now() < deadline {
     @async.sleep(25)
     drain(q, st)
+    // Capture the warm-up baseline the first time we poll past omit_end. The
+    // data tasks report cumulative counters, so st holds the running totals
+    // including the warm-up phase at this point.
+    if !omit_captured && @async.now() >= omit_end {
+      for id in st.bytes.keys() {
+        omit_base.bytes[id] = mget64(st.bytes, id, 0L)
+      }
+      for id in st.packets.keys() {
+        omit_base.packets[id] = mget64(st.packets, id, 0L)
+      }
+      omit_captured = true
+    }
     // Limits reached -> stop early like the senders do.
     let limit_hit = (cfg.num_bytes > 0L && total_bytes(st) >= cfg.num_bytes) ||
       (cfg.blockcount > 0L && total_packets(st) >= cfg.blockcount)
@@ -855,17 +924,26 @@ async fn reporter_loop(
   }
   drain(q, st)
   rq.put(RMsg::Intervals(records))
-  rq.put(RMsg::Final(st))
+  rq.put(RMsg::Final(st, omit_base))
   ()
 }
 
 ///|
 /// Sender-side (or reverse receiver-side) results for EXCHANGE_RESULTS.
-fn client_results(cfg : ClientConfig, st : CStats, t0 : Int64) -> @ctl.Results {
+/// Bytes/packets are post-omit (final cumulative minus the warm-up baseline)
+/// so the peer renders the receiver summary over the measured window only.
+fn client_results(
+  cfg : ClientConfig,
+  st : CStats,
+  t0 : Int64,
+  omit_base : OmitBase,
+) -> @ctl.Results {
   let streams : Array[@ctl.StreamResult] = []
   for id in st.bytes.keys() {
-    let bytes = mget64(st.bytes, id, 0L)
-    let packets = mget64(st.packets, id, 0L)
+    // Subtract the warm-up baseline: the summary must report only bytes
+    // transferred during the measured (post-omit) window.
+    let bytes = mget64(st.bytes, id, 0L) - omit_base.bytes_of(id)
+    let packets = mget64(st.packets, id, 0L) - omit_base.packets_of(id)
     if cfg.udp && cfg.reverse {
       streams.push({
         id,
