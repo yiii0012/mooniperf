@@ -11,7 +11,16 @@ fn print_final(
   omit_base : OmitBase,
 ) -> Unit {
   let elapsed = (end_t - t0).to_double() / 1000.0
-  let window = elapsed - cfg.omit.to_double()
+  // Clamp the measured window to >= 0: if the test ended during the warm-up
+  // phase (elapsed < omit), the raw difference is negative and would produce
+  // misleading bitrate/interval output. bits_per_second already guards
+  // against <= 0, but the interval_prefix start/end pair still needs a
+  // non-negative window for correct display.
+  let window = if elapsed > cfg.omit.to_double() {
+    elapsed - cfg.omit.to_double()
+  } else {
+    0.0
+  }
   println("- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -")
   if cfg.udp {
     println(
@@ -204,7 +213,14 @@ fn build_json_report(
   end_t : Int64,
   omit_base : OmitBase,
 ) -> @json.Json {
-  let elapsed = (end_t - t0).to_double() / 1000.0
+  let elapsed_raw = (end_t - t0).to_double() / 1000.0
+  // Clamp elapsed to >= omit so stream_entry's (end - start) is never
+  // negative (would produce negative "seconds" and a 0 bitrate in -J mode).
+  let elapsed = if elapsed_raw > cfg.omit.to_double() {
+    elapsed_raw
+  } else {
+    cfg.omit.to_double()
+  }
   let recs = intervals
     .iter()
     .map(fn(rec) { interval_entry(rec, cfg.udp, !cfg.reverse) })

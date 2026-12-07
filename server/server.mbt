@@ -92,7 +92,21 @@ fn validate_client_params(params : @ctl.Params) -> Bool {
 
 ///|
 fn TestStats::all_done(self : TestStats, nstreams : Int32) -> Bool {
-  self.done.length() >= nstreams
+  if self.done.length() < nstreams {
+    return false
+  }
+  // Every stream must have sent Done (done[id] == true). A stream that only
+  // sent Prog has done[id] == false and is still running — waiting for its
+  // final push. The old length-only check returned true as soon as every
+  // stream had sent a single Prog, which could drop the final counts.
+  let mut count = 0
+  for id in self.done.keys() {
+    match self.done.get(id) {
+      Some(true) => count += 1
+      _ => ()
+    }
+  }
+  count >= nstreams
 }
 
 ///|
@@ -604,8 +618,11 @@ fn spawn_udp_sender(
         let elapsed = @async.now() - t0 + 1L
         let target = @stats.target_datagrams(elapsed, bitrate, blksize)
         while pcount < target && @async.now() < deadline {
-          pcount += 1L
-          stamp_datagram(buf, @async.now(), pcount)
+          // Stamp and send first; only advance pcount on success so a failed
+          // sendto does not create a sequence-number gap that the receiver
+          // would count as a lost datagram.
+          let next_pcount = pcount + 1L
+          stamp_datagram(buf, @async.now(), next_pcount)
           let ok = try {
             udp.sendto(Bytes::from_array(buf), peer)
             true
@@ -615,6 +632,7 @@ fn spawn_udp_sender(
           if !ok {
             break
           }
+          pcount = next_pcount
           sent += blksize.to_int64()
         }
         // Snapshot cumulative bytes/packets once when the warm-up window ends.
@@ -736,7 +754,15 @@ fn build_summary_text(
     // Post-omit bytes: cumulative total minus the warm-up baseline, so the
     // reported bitrate reflects only the measured (post-ramp) window.
     let bytes = stats_bytes_after_omit(st, id)
-    let bps = @stats.bits_per_second(bytes, end_s - params.omit.to_double())
+    // Clamp the measured window to >= 0: if the test ended during warm-up
+    // (end_s < omit), the raw difference is negative. bits_per_second guards
+    // against <= 0, but be explicit for clarity.
+    let window = if end_s > params.omit.to_double() {
+      end_s - params.omit.to_double()
+    } else {
+      0.0
+    }
+    let bps = @stats.bits_per_second(bytes, window)
     let sb = StringBuilder()
     sb.write_string(@report.interval_prefix(id, params.omit.to_double(), end_s))
     sb.write_string(@report.pad_right(@report.fmt_bytes(bytes), 13))

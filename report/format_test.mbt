@@ -36,3 +36,21 @@ test "column padding and interval prefix" {
   assert_true(line.contains("0.00-1.00"))
   assert_true(line.contains("sec"))
 }
+
+///|
+/// Regression for negative-interval clamp: when a test ends during the
+/// warm-up window (end < start, e.g. the peer terminated before -O elapsed),
+/// the old code printed a negative interval like "5.00-3.00 sec". The fix
+/// clamps end to >= start so the displayed interval is never negative.
+test "interval_prefix: clamps end to start when end < start" {
+  // end (3.0) < start (5.0): old code showed "5.00-3.00", fix shows "5.00-5.00".
+  let line = @report.interval_prefix(1, 5.0, 3.0)
+  assert_true(line.contains("5.00-5.00"))
+  assert_false(line.contains("5.00-3.00"))
+  // Normal case (end > start) is unchanged.
+  let normal = @report.interval_prefix(1, 0.0, 10.0)
+  assert_true(normal.contains("0.00-10.00"))
+  // Edge case: end == start (zero-duration interval) is fine.
+  let zero = @report.interval_prefix(1, 2.0, 2.0)
+  assert_true(zero.contains("2.00-2.00"))
+}

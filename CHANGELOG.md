@@ -3,6 +3,36 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.7] - 2026-12-07
+
+### 修复（测量准确性/健壮性）
+
+- **客户端 UDP sender 在 `sendto` 失败时仍计入字节（吞吐虚高）**：
+  `spawn_udp_sender` 中 `pcount` 和 `sent` 在 `sendto` 调用前就递增，
+  即使发送失败（抛异常被 catch）仍计入了字节数和包数。这导致报告的
+  吞吐偏高，且 `pcount` 序列号出现空洞——接收方会将未实际发送的
+  序列号计入丢包。现改为仅在 `sendto` 成功后才递增 `pcount`/`sent`。
+- **服务端 `all_done` 只检查 map 大小不检查值（统计丢失）**：
+  `TestStats::all_done` 原实现仅检查 `done.length() >= nstreams`，不检查
+  `done[id]` 的值是否为 `true`。由于 `drain` 在收到 `Prog` 时设置
+  `done[id] = false`，只要有 `nstreams` 个流发过一次 `Prog`（尚未完成），
+  `all_done` 就返回 `true`，导致 settle 循环过早退出，丢失数据任务的
+  最终 `Prog`/`Done` 消息。现改为检查所有 `done[id]` 是否为 `true`。
+- **服务端 UDP sender 的 `pcount` 在 `sendto` 失败时仍递增（丢包误报）**：
+  `spawn_udp_sender` 中 `pcount` 在 `sendto` 之前递增，失败后 `break`
+  导致 `pcount` 多算了 1，产生序列号空洞，接收方误报丢包。现改为在
+  `sendto` 成功后才递增 `pcount`。
+- **`window` 为负时的显示/计算问题**：当测试在预热阶段就终止
+  （`elapsed < omit`），`window = elapsed - omit` 为负，导致
+  `interval_prefix` 显示负区间（如 "5.00-3.00 sec"）和 JSON 报告中
+  出现负的 `seconds` 字段。现对 `window` 和 `interval_prefix` 的
+  `end` 参数做 clamp（`end >= start`），确保不会出现负值。
+
+### 测试
+
+- 新增 4 项回归测试（54 → 58，全部通过）：`all_done` 值检查（3 项）、
+  `interval_prefix` 负区间 clamp（1 项）。
+
 ## [0.1.6] - 2026-12-07
 
 ### 修复（安全/健壮性）

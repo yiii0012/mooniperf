@@ -90,3 +90,37 @@ test "validate_client_params: rejects omit+time overflow" {
   p.time = 2000000000
   assert_true(validate_client_params(p))
 }
+
+///|
+/// Regression for all_done value check: the old implementation only checked
+/// done.length() >= nstreams, so a stream that sent Prog (done[id]=false)
+/// but not yet Done was counted as complete. The fix checks that every
+/// done[id] is actually true.
+test "all_done: returns false when any stream has done[id]=false" {
+  let st = TestStats::new()
+  // Two streams, both sent Prog but neither sent Done yet.
+  st.done[1] = false
+  st.done[3] = false
+  // Old bug: length()=2 >= 2 → true (wrong!). Fix: checks values → false.
+  assert_false(st.all_done(2))
+}
+
+///|
+test "all_done: returns true only when all streams sent Done" {
+  let st = TestStats::new()
+  st.done[1] = true
+  st.done[3] = false
+  // One done, one not — should be false.
+  assert_false(st.all_done(2))
+  // Now both done.
+  st.done[3] = true
+  assert_true(st.all_done(2))
+}
+
+///|
+test "all_done: returns false when fewer streams than expected" {
+  let st = TestStats::new()
+  st.done[1] = true
+  // Only 1 stream done but 4 expected.
+  assert_false(st.all_done(4))
+}

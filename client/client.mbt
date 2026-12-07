@@ -13,7 +13,7 @@
 
 ///|
 /// Version string announced in parameters and reports.
-pub const VERSION : String = "mooniperf 0.1.6"
+pub const VERSION : String = "mooniperf 0.1.7"
 
 ///|
 pub(all) struct ClientConfig {
@@ -731,14 +731,21 @@ fn spawn_udp_sender(
           if block_limit > 0L && pcount >= block_limit {
             break
           }
-          pcount += 1L
-          stamp_datagram(buf, @async.now(), pcount)
-          let _ = try {
+          // Stamp and send first; only advance pcount/sent on success so a
+          // failed sendto does not inflate the reported throughput or create
+          // a sequence-number gap that the receiver would count as a loss.
+          let next_pcount = pcount + 1L
+          stamp_datagram(buf, @async.now(), next_pcount)
+          let ok = try {
             ds.sendto(Bytes::from_array(buf), dst)
             true
           } catch {
             _ => false
           }
+          if !ok {
+            break
+          }
+          pcount = next_pcount
           sent += blksize.to_int64()
         }
         @async.sleep(1)
